@@ -1,0 +1,199 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened Primitive Helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'richardsantoso338@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // Health-check read probe (unauthenticated connection check must fail gracefully or read empty test doc safely)
+    match /test/{docId} {
+      allow get: if isValidId(docId) && docId == 'connection';
+      allow list, write: if false;
+    }
+
+    // Admin registry (only admins can read/manage)
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isAdmin() || (isVerifiedUser() && request.auth.uid == adminId));
+      allow list: if isAdmin();
+      allow create: if isValidId(adminId)
+        && isAdmin()
+        && incoming().keys().hasAll(['uid', 'email', 'role', 'createdAt'])
+        && incoming().keys().hasOnly(['uid', 'email', 'role', 'createdAt'])
+        && isValidId(incoming().uid)
+        && incoming().email is string && incoming().email.size() >= 3 && incoming().email.size() <= 254
+        && incoming().role == 'admin'
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // Tracking Consent Validation & Rules
+    function isValidTrackingConsent(data) {
+      return data.keys().hasAll([
+          'ownerUid',
+          'anonymousCustomerId',
+          'analyticsAllowed',
+          'personalizationAllowed',
+          'policyVersion',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid',
+          'anonymousCustomerId',
+          'analyticsAllowed',
+          'personalizationAllowed',
+          'policyVersion',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerUid is string && data.ownerUid.size() <= 128 && data.ownerUid == request.auth.uid
+        && isValidId(data.anonymousCustomerId) && data.anonymousCustomerId.size() >= 8 && data.anonymousCustomerId.size() <= 64
+        && data.analyticsAllowed is bool
+        && data.personalizationAllowed is bool
+        && data.policyVersion is string && data.policyVersion.size() >= 1 && data.policyVersion.size() <= 24
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /bi_tracking_consents/{consentId} {
+      allow get: if isValidId(consentId) && isVerifiedUser() && (existing().ownerUid == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && (resource.data.ownerUid == request.auth.uid || isAdmin());
+      allow create: if isValidId(consentId)
+        && isVerifiedUser()
+        && isValidTrackingConsent(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(consentId)
+        && isVerifiedUser()
+        && isValidTrackingConsent(incoming())
+        && (existing().ownerUid == request.auth.uid || isAdmin())
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().anonymousCustomerId == existing().anonymousCustomerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['analyticsAllowed', 'personalizationAllowed', 'policyVersion', 'updatedAt']);
+      allow delete: if isValidId(consentId) && isVerifiedUser() && (existing().ownerUid == request.auth.uid || isAdmin());
+    }
+
+    // Competitor Profiles (Admin-managed)
+    function isValidCompetitorProfile(data) {
+      return data.keys().hasAll(['ownerUid', 'code', 'name', 'baseUrl', 'isActive', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'code', 'name', 'baseUrl', 'isActive', 'createdAt', 'updatedAt'])
+        && data.ownerUid is string && data.ownerUid.size() <= 128
+        && isValidId(data.code) && data.code.size() >= 2 && data.code.size() <= 40
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.baseUrl is string && data.baseUrl.size() >= 8 && data.baseUrl.size() <= 300
+        && data.isActive is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /bi_competitors/{competitorId} {
+      allow get: if isValidId(competitorId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(competitorId)
+        && isAdmin()
+        && isValidCompetitorProfile(incoming())
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(competitorId)
+        && isAdmin()
+        && isValidCompetitorProfile(incoming())
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().code == existing().code
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'baseUrl', 'isActive', 'updatedAt']);
+      allow delete: if isValidId(competitorId) && isAdmin();
+    }
+
+    // Product Matches (Admin-managed)
+    function isValidProductMatchRecord(data) {
+      return data.keys().hasAll(['ownerUid', 'internalProductId', 'competitorPriceId', 'similarityScore', 'matchStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'internalProductId', 'competitorPriceId', 'similarityScore', 'matchStatus', 'createdAt', 'updatedAt'])
+        && data.ownerUid is string && data.ownerUid.size() <= 128
+        && isValidId(data.internalProductId) && data.internalProductId.size() <= 64
+        && isValidId(data.competitorPriceId) && data.competitorPriceId.size() <= 64
+        && data.similarityScore is number && data.similarityScore >= 0 && data.similarityScore <= 1
+        && data.matchStatus is string && data.matchStatus in ['auto_matched', 'verified', 'rejected', 'needs_review']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /bi_product_matches/{matchId} {
+      allow get: if isValidId(matchId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(matchId)
+        && isAdmin()
+        && isValidProductMatchRecord(incoming())
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(matchId)
+        && isAdmin()
+        && isValidProductMatchRecord(incoming())
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().internalProductId == existing().internalProductId
+        && incoming().competitorPriceId == existing().competitorPriceId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['similarityScore', 'matchStatus', 'updatedAt']);
+      allow delete: if isValidId(matchId) && isAdmin();
+    }
+
+    // AI Business Insights (Admin-managed, immutable snapshots)
+    function isValidAiInsight(data) {
+      return data.keys().hasAll(['ownerUid', 'insightScope', 'title', 'periodLabel', 'sampleSize', 'isDeterministicFallback', 'createdAt'])
+        && data.keys().hasOnly(['ownerUid', 'insightScope', 'title', 'periodLabel', 'sampleSize', 'isDeterministicFallback', 'createdAt'])
+        && data.ownerUid is string && data.ownerUid.size() <= 128
+        && data.insightScope is string && data.insightScope.size() >= 2 && data.insightScope.size() <= 60
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 200
+        && data.periodLabel is string && data.periodLabel.size() >= 3 && data.periodLabel.size() <= 80
+        && data.sampleSize is number && data.sampleSize >= 0
+        && data.isDeterministicFallback is bool
+        && data.createdAt is timestamp;
+    }
+
+    match /bi_ai_insights/{insightId} {
+      allow get: if isValidId(insightId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(insightId)
+        && isAdmin()
+        && isValidAiInsight(incoming())
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+  }
+}

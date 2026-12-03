@@ -1,0 +1,98 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized administrator identity mapping in Firestore",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 254 },
+        "role": { "type": "string", "enum": ["admin"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "role", "createdAt"]
+    },
+    "TrackingConsent": {
+      "title": "TrackingConsent",
+      "description": "Visitor privacy consent record for behavioral analytics",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "anonymousCustomerId": { "type": "string", "minLength": 8, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "analyticsAllowed": { "type": "boolean" },
+        "personalizationAllowed": { "type": "boolean" },
+        "policyVersion": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "anonymousCustomerId", "analyticsAllowed", "personalizationAllowed", "policyVersion", "createdAt", "updatedAt"]
+    },
+    "CompetitorProfile": {
+      "title": "CompetitorProfile",
+      "description": "Furniture competitor registry entry",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "minLength": 2, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "baseUrl": { "type": "string", "minLength": 8, "maxLength": 300 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "code", "name", "baseUrl", "isActive", "createdAt", "updatedAt"]
+    },
+    "ProductMatchRecord": {
+      "title": "ProductMatchRecord",
+      "description": "Verified or candidate match between internal SKU and competitor item",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "internalProductId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "competitorPriceId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "similarityScore": { "type": "number" },
+        "matchStatus": { "type": "string", "enum": ["auto_matched", "verified", "rejected", "needs_review"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "internalProductId", "competitorPriceId", "similarityScore", "matchStatus", "createdAt", "updatedAt"]
+    },
+    "AiBusinessInsight": {
+      "title": "AiBusinessInsight",
+      "description": "Structured BI insight separating facts, calculations, interpretation, hypotheses, and recommendations",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "insightScope": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "title": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "periodLabel": { "type": "string", "minLength": 3, "maxLength": 80 },
+        "sampleSize": { "type": "number" },
+        "isDeterministicFallback": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "insightScope", "title", "periodLabel", "sampleSize", "isDeterministicFallback", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Administrator role registry"
+    },
+    "/bi_tracking_consents/{consentId}": {
+      "schema": { "$ref": "#/entities/TrackingConsent" },
+      "description": "User tracking consent preferences"
+    },
+    "/bi_competitors/{competitorId}": {
+      "schema": { "$ref": "#/entities/CompetitorProfile" },
+      "description": "Competitor metadata synced from BI engine"
+    },
+    "/bi_product_matches/{matchId}": {
+      "schema": { "$ref": "#/entities/ProductMatchRecord" },
+      "description": "Product matching verification records"
+    },
+    "/bi_ai_insights/{insightId}": {
+      "schema": { "$ref": "#/entities/AiBusinessInsight" },
+      "description": "Generated BI insight summaries"
+    }
+  }
+}

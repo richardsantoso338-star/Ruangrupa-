@@ -1,0 +1,1976 @@
+import React, { useState, useEffect } from 'react';
+import { createClient } from '@supabase/supabase-js';
+
+// Koneksi Database yang Sudah Ada (Mendukung Vite, Next.js, & Environment AI Studio)
+const supabaseUrl =
+  (typeof import.meta !== 'undefined' && import.meta.env?.VITE_SUPABASE_URL) ||
+  (typeof process !== 'undefined' && process.env?.NEXT_PUBLIC_SUPABASE_URL) ||
+  '';
+const supabaseAnonKey =
+  (typeof import.meta !== 'undefined' && import.meta.env?.VITE_SUPABASE_ANON_KEY) ||
+  (typeof process !== 'undefined' && process.env?.NEXT_PUBLIC_SUPABASE_ANON_KEY) ||
+  '';
+
+const supabase = supabaseUrl && supabaseAnonKey ? createClient(supabaseUrl, supabaseAnonKey) : null;
+const DEVICE_MEMORY_KEY = 'magnum_crm_registered_device_v1';
+
+const FALLBACK_IMAGES = {
+  chocolate: 'https://images.unsplash.com/photo-1563805042-7684c019e1cb?auto=format&fit=crop&w=800&q=80',
+  almond: 'https://images.unsplash.com/photo-1505394033641-40c6ad1178d7?auto=format&fit=crop&w=800&q=80',
+  classic: 'https://images.unsplash.com/photo-1570197788417-0e82375c9371?auto=format&fit=crop&w=800&q=80',
+};
+
+const SIDEBAR_MENUS = [
+  { id: 'dashboard', label: '1. Dashboard' },
+  { id: 'orders', label: '2. Orders' },
+  { id: 'customers', label: '3. Customers' },
+  { id: 'companies', label: '4. Companies' },
+  { id: 'contacts', label: '5. Contacts' },
+  { id: 'deals', label: '6. Deals' },
+  { id: 'tasks', label: '7. Tasks & Activities' },
+  { id: 'products', label: '8. Products' },
+  { id: 'inventory', label: '9. Inventory' },
+  { id: 'sales', label: '10. Sales' },
+  { id: 'staff_settings', label: '11. Staff / Settings' },
+];
+
+export default function App() {
+  // Routing Terintegrasi (Bekerja di AI Studio State & URL /internal)
+  const [viewMode, setViewMode] = useState(
+    typeof window !== 'undefined' && window.location.pathname === '/internal' ? 'internal' : 'public'
+  );
+  const [publicTab, setPublicTab] = useState('home');
+
+  // Auth & Auto Device Recognition
+  const [session, setSession] = useState(null);
+  const [profile, setProfile] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [authMode, setAuthMode] = useState('login');
+  const [deviceAccount, setDeviceAccount] = useState(null);
+  const [authError, setAuthError] = useState('');
+  const [authSuccess, setAuthSuccess] = useState('');
+
+  // Form Auth
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [fullName, setFullName] = useState('');
+  const [username, setUsername] = useState('');
+  const [role, setRole] = useState('Admin');
+
+  // CRM Navigation & Filters
+  const [activeMenu, setActiveMenu] = useState('dashboard');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [selectedCompany, setSelectedCompany] = useState(null);
+  const [searchCompany, setSearchCompany] = useState('');
+  const [statusFilter, setStatusFilter] = useState('ALL');
+  const [customerTab, setCustomerTab] = useState('B2B');
+
+  // Database Live States
+  const [companies, setCompanies] = useState([]);
+  const [customersB2C, setCustomersB2C] = useState([]);
+  const [contacts, setContacts] = useState([]);
+  const [deals, setDeals] = useState([]);
+  const [activities, setActivities] = useState([]);
+  const [tasks, setTasks] = useState([]);
+  const [products, setProducts] = useState([]);
+  const [inventoryLogs, setInventoryLogs] = useState([]);
+  const [orders, setOrders] = useState([]);
+  const [staffList, setStaffList] = useState([]);
+  const [crmSettings, setCrmSettings] = useState({
+    org_name: 'PT Mangun Magnum Indonesia',
+    org_email: 'internal@magnum.id',
+    org_phone: '',
+    org_address: '',
+  });
+
+  function switchRoute(target) {
+    setViewMode(target);
+    if (typeof window !== 'undefined') {
+      window.history.pushState({}, '', target === 'internal' ? '/internal' : '/');
+    }
+  }
+
+  useEffect(() => {
+    const handlePop = () => {
+      setViewMode(window.location.pathname === '/internal' ? 'internal' : 'public');
+    };
+    window.addEventListener('popstate', handlePop);
+
+    const savedDevice = localStorage.getItem(DEVICE_MEMORY_KEY);
+    if (savedDevice) {
+      try {
+        const parsed = JSON.parse(savedDevice);
+        setDeviceAccount(parsed);
+        setEmail(parsed.email || '');
+        setFullName(parsed.full_name || '');
+        setUsername(parsed.username || '');
+        setRole(parsed.role || 'Staff');
+      } catch (_) {
+        localStorage.removeItem(DEVICE_MEMORY_KEY);
+      }
+    }
+
+    if (!supabase) {
+      setAuthError('Kredensial Database (SUPABASE_URL / ANON_KEY) belum diatur di Environment Variables.');
+      setLoading(false);
+      return;
+    }
+
+    fetchPublicProducts();
+
+    supabase.auth.getSession().then(({ data: { session: activeSession } }) => {
+      if (activeSession) {
+        verifyWithBackend(activeSession);
+      } else {
+        setLoading(false);
+      }
+    });
+
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, newSession) => {
+      if (newSession) {
+        verifyWithBackend(newSession);
+      } else {
+        setSession(null);
+        setProfile(null);
+      }
+    });
+
+    return () => {
+      window.removeEventListener('popstate', handlePop);
+      listener?.subscription?.unsubscribe();
+    };
+  }, []);
+
+  async function fetchPublicProducts() {
+    if (!supabase) return;
+    const { data } = await supabase
+      .from('crm_products')
+      .select('*')
+      .eq('is_available', true)
+      .order('created_at', { ascending: false });
+    if (data) setProducts(data);
+  }
+
+  async function verifyWithBackend(currentSession) {
+    try {
+      let authorizedProfile = null;
+      try {
+        const res = await fetch('/api/internal/auth-check', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${currentSession.access_token}`,
+          },
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data.authorized) authorizedProfile = data.profile;
+        }
+      } catch (_) {}
+
+      if (!authorizedProfile) {
+        const user = currentSession.user;
+        let { data: dbProfile } = await supabase
+          .from('crm_users')
+          .select('*')
+          .eq('id', user.id)
+          .single();
+
+        if (!dbProfile && user.user_metadata?.role && ['Admin', 'Staff'].includes(user.user_metadata.role)) {
+          const { data: upserted } = await supabase
+            .from('crm_users')
+            .upsert({
+              id: user.id,
+              full_name: user.user_metadata.full_name || user.email.split('@')[0],
+              username: user.user_metadata.username || (user.user_metadata.role === 'Admin' ? '@admin' : '#internal'),
+              email: user.email,
+              role: user.user_metadata.role,
+            })
+            .select()
+            .single();
+          dbProfile = upserted;
+        }
+        authorizedProfile = dbProfile;
+      }
+
+      if (!authorizedProfile || !['Admin', 'Staff'].includes(authorizedProfile.role)) {
+        await supabase.auth.signOut();
+        setAuthError('Akses ditolak: Akun tidak memiliki izin Admin atau Staff.');
+        setLoading(false);
+        return;
+      }
+
+      const deviceInfo = {
+        email: authorizedProfile.email,
+        full_name: authorizedProfile.full_name,
+        username: authorizedProfile.username,
+        role: authorizedProfile.role,
+      };
+      localStorage.setItem(DEVICE_MEMORY_KEY, JSON.stringify(deviceInfo));
+      setDeviceAccount(deviceInfo);
+
+      setSession(currentSession);
+      setProfile(authorizedProfile);
+      await fetchAllCRMData();
+    } catch (_) {
+      setAuthError('Gagal memverifikasi otorisasi akun.');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function fetchAllCRMData() {
+    if (!supabase) return;
+    const [
+      compRes,
+      b2cRes,
+      contRes,
+      dealRes,
+      actRes,
+      taskRes,
+      prodRes,
+      invRes,
+      ordRes,
+      staffRes,
+      setRes,
+    ] = await Promise.all([
+      supabase.from('crm_companies').select('*').order('created_at', { ascending: false }),
+      supabase.from('crm_customers_b2c').select('*').order('created_at', { ascending: false }),
+      supabase.from('crm_contacts').select('*, crm_companies(company_name)').order('created_at', { ascending: false }),
+      supabase.from('crm_deals').select('*, crm_companies(company_name), crm_contacts(name), crm_products(name, price)').order('created_at', { ascending: false }),
+      supabase.from('crm_activities').select('*, crm_companies(company_name), crm_users(full_name)').order('created_at', { ascending: false }),
+      supabase.from('crm_tasks').select('*, crm_companies(company_name), crm_contacts(name), crm_users(full_name)').order('due_date', { ascending: true }),
+      supabase.from('crm_products').select('*').order('created_at', { ascending: false }),
+      supabase.from('crm_inventory_logs').select('*, crm_products(name), crm_users(full_name)').order('created_at', { ascending: false }),
+      supabase.from('crm_orders').select('*, crm_companies(company_name, phone, address), crm_products(name, price)').order('created_at', { ascending: false }),
+      supabase.from('crm_users').select('*').order('created_at', { ascending: true }),
+      supabase.from('crm_settings').select('*').eq('id', 1).single(),
+    ]);
+
+    if (compRes.data) setCompanies(compRes.data);
+    if (b2cRes.data) setCustomersB2C(b2cRes.data);
+    if (contRes.data) setContacts(contRes.data);
+    if (dealRes.data) setDeals(dealRes.data);
+    if (actRes.data) setActivities(actRes.data);
+    if (taskRes.data) setTasks(taskRes.data);
+    if (prodRes.data) setProducts(prodRes.data);
+    if (invRes.data) setInventoryLogs(invRes.data);
+    if (ordRes.data) setOrders(ordRes.data);
+    if (staffRes.data) setStaffList(staffRes.data);
+    if (setRes.data) setCrmSettings(setRes.data);
+  }
+
+  async function handleAuthSubmit(e) {
+    e.preventDefault();
+    setLoading(true);
+    setAuthError('');
+    setAuthSuccess('');
+
+    if (authMode === 'register') {
+      const formattedUsername =
+        username.trim() || (role === 'Admin' ? '@admin' : `#${fullName.toLowerCase().replace(/\s+/g, '')}`);
+
+      const { data, error } = await supabase.auth.signUp({
+        email,
+        password,
+        options: {
+          data: { full_name: fullName, username: formattedUsername, role },
+        },
+      });
+
+      if (error) {
+        setAuthError(error.message);
+        setLoading(false);
+        return;
+      }
+
+      if (data?.user) {
+        await supabase.from('crm_users').upsert({
+          id: data.user.id,
+          full_name: fullName,
+          username: formattedUsername,
+          email,
+          role,
+        });
+
+        const deviceInfo = { email, full_name: fullName, username: formattedUsername, role };
+        localStorage.setItem(DEVICE_MEMORY_KEY, JSON.stringify(deviceInfo));
+        setDeviceAccount(deviceInfo);
+
+        if (data.session) {
+          await verifyWithBackend(data.session);
+        } else {
+          setAuthSuccess('Akun berhasil terdaftar permanen di database! Silakan login.');
+          setAuthMode('login');
+          setLoading(false);
+        }
+      }
+    } else {
+      const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+      if (error) {
+        setAuthError('Login gagal: Email atau password salah.');
+        setLoading(false);
+        return;
+      }
+      await verifyWithBackend(data.session);
+    }
+  }
+
+  async function handleLogout() {
+    await supabase.auth.signOut();
+    setSession(null);
+    setProfile(null);
+  }
+
+  async function logActivity(companyId, type, description, contactId = null) {
+    if (!supabase || !profile) return;
+    await supabase.from('crm_activities').insert({
+      company_id: companyId,
+      contact_id: contactId,
+      activity_type: type,
+      description,
+      staff_id: profile.id,
+    });
+  }
+
+  // Tombol Khusus: Jadikan Klien (Dengan Konfirmasi, Tanpa Duplikasi)
+  async function handleMakeClient(company) {
+    if (!window.confirm(`Konfirmasi: Ubah status hubungan "${company.company_name}" dari Prospect menjadi Client?`)) return;
+    const { error } = await supabase
+      .from('crm_companies')
+      .update({ relationship_status: 'Client' })
+      .eq('id', company.id);
+    if (!error) {
+      await logActivity(company.id, 'Perubahan status', 'Status hubungan diubah dari Prospect menjadi Client.');
+      await fetchAllCRMData();
+      if (selectedCompany?.id === company.id) {
+        setSelectedCompany({ ...company, relationship_status: 'Client' });
+      }
+    }
+  }
+
+  // Tombol Khusus: Selesaikan Progres (Terpisah dari Status Client)
+  async function handleCompleteProgress(company) {
+    if (!window.confirm(`Konfirmasi: Ubah status progres "${company.company_name}" dari In Progress menjadi Completed?`)) return;
+    const { error } = await supabase
+      .from('crm_companies')
+      .update({ progress_status: 'Completed' })
+      .eq('id', company.id);
+    if (!error) {
+      await logActivity(company.id, 'Perubahan status', 'Status progres diubah dari In Progress menjadi Completed.');
+      await fetchAllCRMData();
+      if (selectedCompany?.id === company.id) {
+        setSelectedCompany({ ...company, progress_status: 'Completed' });
+      }
+    }
+  }
+
+  function formatWhatsAppUrl(phone, text = '') {
+    const clean = (phone || '').replace(/\D/g, '');
+    const intl = clean.startsWith('0') ? `62${clean.slice(1)}` : clean;
+    return `https://wa.me/${intl}?text=${encodeURIComponent(text)}`;
+  }
+
+  function resolveProductImage(product, index) {
+    if (product?.image_url && product.image_url.startsWith('http')) return product.image_url;
+    const lower = (product?.name || '').toLowerCase();
+    if (lower.includes('chocolate')) return FALLBACK_IMAGES.chocolate;
+    if (lower.includes('almond') || lower.includes('white')) return FALLBACK_IMAGES.almond;
+    return index % 2 === 0 ? FALLBACK_IMAGES.chocolate : FALLBACK_IMAGES.almond;
+  }
+
+  // =========================================================================
+  // VIEW 1: HALAMAN PUBLIK MAGNUM (DARK GOLD THEME)
+  // =========================================================================
+  if (viewMode === 'public') {
+    return (
+      <div className="min-h-screen bg-neutral-950 text-white font-sans pb-20 md:pb-8">
+        <header className="sticky top-0 z-30 bg-black/95 backdrop-blur border-b border-amber-500/30 px-4 md:px-8 h-16 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <div className="w-8 h-8 rounded-lg bg-amber-500/20 border border-amber-400 flex items-center justify-center text-amber-400 font-black text-sm">
+              M
+            </div>
+            <div>
+              <div className="text-sm font-extrabold tracking-wider text-amber-400 leading-none">
+                MAGNUM STORE
+              </div>
+              <div className="text-[10px] text-neutral-400 mt-0.5">
+                {crmSettings.org_name}
+              </div>
+            </div>
+          </div>
+
+          <button
+            onClick={() => switchRoute('internal')}
+            className="px-3.5 py-1.5 rounded-full bg-amber-500/20 border border-amber-400 text-amber-300 hover:bg-amber-500 hover:text-black text-xs font-bold transition flex items-center gap-1.5"
+          >
+            <span>●</span> Akun / CRM
+          </button>
+        </header>
+
+        <main className="max-w-5xl mx-auto px-4 pt-6 space-y-6">
+          <section className="rounded-2xl bg-gradient-to-br from-neutral-900 via-black to-neutral-900 border border-amber-500/30 p-6 md:p-8">
+            <span className="inline-block px-3 py-1 rounded-full bg-amber-500/15 text-amber-400 text-[10px] font-bold uppercase tracking-widest">
+              {crmSettings.org_name}
+            </span>
+            <h1 className="text-2xl md:text-3xl font-extrabold text-white mt-3">
+              Pleasure Crafted with Belgian Chocolate
+            </h1>
+            <p className="text-xs md:text-sm text-neutral-400 mt-2 max-w-xl">
+              Katalog resmi produk Magnum terhubung langsung ke database internal. Pengelolaan pelanggan B2B, pipeline penjualan, stok, dan pesanan dikelola melalui portal Internal CRM.
+            </p>
+          </section>
+
+          <section className="space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-bold uppercase tracking-wider text-amber-400">
+                Produk Tersedia
+              </h2>
+              <span className="text-xs text-neutral-400">{products.length} Varian</span>
+            </div>
+
+            {products.length === 0 ? (
+              <div className="p-6 rounded-2xl bg-neutral-900 border border-neutral-800 text-center space-y-3">
+                <p className="text-xs text-neutral-400">
+                  Belum ada data produk tersimpan di database. Masuk ke Internal CRM untuk menambahkan produk pertama.
+                </p>
+                <button
+                  onClick={() => switchRoute('internal')}
+                  className="px-4 py-2 bg-amber-500 text-black font-bold rounded-lg text-xs"
+                >
+                  Masuk ke Internal CRM
+                </button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+                {products.map((prod, idx) => (
+                  <div
+                    key={prod.id}
+                    className="bg-neutral-900 border border-amber-500/25 rounded-2xl overflow-hidden flex flex-col justify-between shadow-lg"
+                  >
+                    <div className="relative h-48 bg-black">
+                      <img
+                        src={resolveProductImage(prod, idx)}
+                        alt={prod.name}
+                        onError={(e) => {
+                          e.currentTarget.src = FALLBACK_IMAGES.classic;
+                        }}
+                        className="w-full h-full object-cover"
+                      />
+                      <span className="absolute top-3 right-3 px-2.5 py-1 rounded-full bg-emerald-950/90 border border-emerald-400/50 text-emerald-300 text-[11px] font-bold">
+                        Stok: {prod.stock}
+                      </span>
+                    </div>
+
+                    <div className="p-4 flex-1 flex flex-col justify-between space-y-4">
+                      <div>
+                        <div className="text-[11px] text-amber-400 font-semibold">Magnum Signature</div>
+                        <h3 className="text-base font-bold text-white mt-0.5">{prod.name}</h3>
+                        <p className="text-xs text-neutral-400 mt-1">
+                          {prod.description || 'Cokelat Belgia premium.'}
+                        </p>
+                        <div className="text-lg font-extrabold text-white mt-3">
+                          Rp {Number(prod.price).toLocaleString('id-ID')}
+                        </div>
+                      </div>
+
+                      <button
+                        onClick={() => switchRoute('internal')}
+                        className="w-full py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-black font-bold text-xs transition"
+                      >
+                        Buka di Internal CRM →
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </main>
+
+        {/* Bottom Nav Mobile */}
+        <nav className="md:hidden fixed bottom-0 inset-x-0 bg-black/95 border-t border-neutral-800 px-2 py-2 flex justify-around items-center z-30">
+          {[
+            { id: 'home', label: 'Home', action: () => setPublicTab('home') },
+            { id: 'products', label: 'Products', action: () => setPublicTab('products') },
+            { id: 'orders', label: 'Orders CRM', action: () => switchRoute('internal') },
+            { id: 'crm', label: 'Internal CRM', action: () => switchRoute('internal') },
+          ].map((item) => (
+            <button
+              key={item.id}
+              onClick={item.action}
+              className={`px-3 py-1.5 rounded-full text-[11px] font-semibold transition ${
+                publicTab === item.id
+                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                  : 'text-neutral-400'
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </nav>
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // VIEW 2: GATEKEEPER LOGIN INTERNAL CRM (/internal)
+  // =========================================================================
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-black text-amber-400 flex items-center justify-center font-sans">
+        Memuat Magnum Internal CRM...
+      </div>
+    );
+  }
+
+  if (!session || !profile) {
+    return (
+      <div className="min-h-screen bg-neutral-950 text-white flex flex-col justify-between p-4 font-sans">
+        <div className="max-w-md w-full mx-auto pt-2">
+          <button
+            onClick={() => switchRoute('public')}
+            className="text-xs text-amber-400 hover:underline"
+          >
+            ← Kembali ke Halaman Utama Magnum
+          </button>
+        </div>
+
+        <div className="w-full max-w-md mx-auto my-auto bg-neutral-900 border border-amber-500/40 rounded-2xl p-6 md:p-8 shadow-2xl">
+          <div className="text-center mb-6">
+            <span className="inline-block px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-400 text-[11px] font-semibold tracking-widest uppercase">
+              Magnum Internal Workspace
+            </span>
+            <h1 className="text-2xl font-bold text-white mt-2">
+              {authMode === 'login' ? 'Login Internal CRM' : 'Daftarkan Akun Internal'}
+            </h1>
+            <p className="text-xs text-neutral-400 mt-1">
+              Khusus Admin & Staff Magnum yang memiliki izin
+            </p>
+          </div>
+
+          {deviceAccount && (
+            <div className="mb-5 p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/40 flex items-center justify-between gap-3">
+              <div>
+                <div className="text-[11px] text-amber-400 font-semibold uppercase tracking-wider">
+                  ✓ Perangkat Terdaftar Terbaca
+                </div>
+                <div className="text-sm font-bold text-white mt-0.5">
+                  {deviceAccount.full_name} <span className="text-amber-300 font-mono text-xs">({deviceAccount.username})</span>
+                </div>
+                <div className="text-xs text-neutral-400">{deviceAccount.email} • {deviceAccount.role}</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setEmail(deviceAccount.email);
+                  setAuthMode('login');
+                }}
+                className="px-2.5 py-1.5 bg-amber-500 text-black text-xs font-bold rounded-lg shrink-0"
+              >
+                Isi Otomatis
+              </button>
+            </div>
+          )}
+
+          {authError && (
+            <div className="mb-4 p-3 rounded-lg bg-red-950/80 border border-red-500/50 text-red-200 text-xs">
+              {authError}
+            </div>
+          )}
+          {authSuccess && (
+            <div className="mb-4 p-3 rounded-lg bg-emerald-950/80 border border-emerald-500/50 text-emerald-200 text-xs">
+              {authSuccess}
+            </div>
+          )}
+
+          <form onSubmit={handleAuthSubmit} className="space-y-4">
+            {authMode === 'register' && (
+              <>
+                <div>
+                  <label className="block text-xs text-neutral-300 mb-1">Nama Akun</label>
+                  <input
+                    type="text"
+                    required
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    placeholder="Administrator / Nama Staff"
+                    className="w-full px-3.5 py-2.5 bg-black border border-neutral-700 rounded-lg text-sm text-white focus:border-amber-400 focus:outline-none"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs text-neutral-300 mb-1">Username</label>
+                    <input
+                      type="text"
+                      required
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                      placeholder="@admin / #internal"
+                      className="w-full px-3.5 py-2.5 bg-black border border-neutral-700 rounded-lg text-sm text-white focus:border-amber-400 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs text-neutral-300 mb-1">Role</label>
+                    <select
+                      value={role}
+                      onChange={(e) => setRole(e.target.value)}
+                      className="w-full px-3.5 py-2.5 bg-black border border-neutral-700 rounded-lg text-sm text-white focus:border-amber-400 focus:outline-none"
+                    >
+                      <option value="Admin">Admin</option>
+                      <option value="Staff">Staff</option>
+                    </select>
+                  </div>
+                </div>
+              </>
+            )}
+
+            <div>
+              <label className="block text-xs text-neutral-300 mb-1">Email Akun</label>
+              <input
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="nama@magnum.id"
+                className="w-full px-3.5 py-2.5 bg-black border border-neutral-700 rounded-lg text-sm text-white focus:border-amber-400 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs text-neutral-300 mb-1">Password</label>
+              <input
+                type="password"
+                required
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="••••••••"
+                className="w-full px-3.5 py-2.5 bg-black border border-neutral-700 rounded-lg text-sm text-white focus:border-amber-400 focus:outline-none"
+              />
+            </div>
+
+            <button
+              type="submit"
+              className="w-full py-2.5 bg-amber-500 hover:bg-amber-400 text-black font-bold rounded-lg text-sm transition"
+            >
+              {authMode === 'login' ? 'Masuk ke Internal CRM' : 'Simpan & Daftarkan Akun'}
+            </button>
+          </form>
+
+          <div className="mt-5 pt-4 border-t border-neutral-800 text-center">
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode(authMode === 'login' ? 'register' : 'login');
+                setAuthError('');
+              }}
+              className="text-xs text-amber-400 hover:underline"
+            >
+              {authMode === 'login'
+                ? 'Belum terdaftar? Buat akun Admin / Staff'
+                : 'Sudah punya akun? Login di sini'}
+            </button>
+          </div>
+        </div>
+        <div />
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // VIEW 3: DASHBOARD & 11 MODUL INTERNAL CRM
+  // =========================================================================
+  const totalCustomers = companies.length + customersB2C.length;
+  const totalStock = products.reduce((sum, p) => sum + Number(p.stock || 0), 0);
+  const validOrders = orders.filter((o) => o.order_status !== 'Cancelled');
+  const totalSalesAmount = validOrders.reduce((sum, o) => sum + Number(o.total_price || 0), 0);
+  const totalProductsSold = validOrders.reduce((sum, o) => sum + Number(o.quantity || 0), 0);
+  const activeProgressCount = companies.filter((c) => c.progress_status === 'In Progress').length;
+  const lowStockProducts = products.filter((p) => Number(p.stock) < 10);
+
+  return (
+    <div className="min-h-screen bg-neutral-950 text-white flex flex-col md:flex-row font-sans">
+      {/* Sidebar 11 Menu */}
+      <aside
+        className={`w-full md:w-64 bg-black border-b md:border-b-0 md:border-r border-amber-500/30 flex-shrink-0 ${
+          mobileMenuOpen ? 'block' : 'hidden md:block'
+        }`}
+      >
+        <div className="p-5 border-b border-neutral-800 flex items-center justify-between">
+          <div>
+            <div className="text-xl font-black tracking-widest text-amber-400">MAGNUM</div>
+            <div className="text-[11px] text-neutral-400 uppercase tracking-widest mt-0.5">
+              Internal CRM
+            </div>
+          </div>
+          <button
+            onClick={() => switchRoute('public')}
+            className="text-[11px] px-2 py-1 rounded bg-neutral-900 border border-neutral-700 text-neutral-300 hover:text-amber-400"
+          >
+            Web Utama
+          </button>
+        </div>
+
+        <nav className="p-3 space-y-1">
+          {SIDEBAR_MENUS.map((menu) => {
+            if (menu.id === 'staff_settings' && profile.role !== 'Admin') return null;
+            const active = activeMenu === menu.id;
+            return (
+              <button
+                key={menu.id}
+                onClick={() => {
+                  setActiveMenu(menu.id);
+                  setSelectedCompany(null);
+                  setMobileMenuOpen(false);
+                }}
+                className={`w-full text-left px-3.5 py-2.5 rounded-lg text-sm transition ${
+                  active
+                    ? 'bg-amber-500 text-black font-bold'
+                    : 'text-neutral-300 hover:bg-neutral-900 hover:text-amber-300'
+                }`}
+              >
+                {menu.label}
+              </button>
+            );
+          })}
+        </nav>
+      </aside>
+
+      {/* Main Content */}
+      <div className="flex-1 flex flex-col min-w-0">
+        {/* Header Kanan Atas: Identitas Akun */}
+        <header className="h-16 bg-neutral-900 border-b border-amber-500/30 px-4 md:px-8 flex items-center justify-between sticky top-0 z-20">
+          <div className="flex items-center gap-3">
+            <button
+              onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
+              className="md:hidden px-3 py-1.5 border border-amber-500/40 rounded-lg text-amber-400 text-xs font-semibold"
+            >
+              ☰ Menu
+            </button>
+            <h2 className="text-sm md:text-base font-bold text-white uppercase tracking-wider">
+              {SIDEBAR_MENUS.find((m) => m.id === activeMenu)?.label}
+            </h2>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <div className="text-right">
+              <div className="text-xs md:text-sm font-bold text-white">{profile.full_name}</div>
+              <div className="text-[11px] text-amber-400 font-mono">
+                {profile.username} • {profile.role}
+              </div>
+            </div>
+            <img
+              src={
+                profile.avatar_url ||
+                `https://ui-avatars.com/api/?name=${encodeURIComponent(profile.full_name)}&background=F59E0B&color=000`
+              }
+              alt={profile.full_name}
+              className="w-9 h-9 rounded-full border border-amber-400 object-cover"
+            />
+            <button
+              onClick={handleLogout}
+              className="ml-1 px-2.5 py-1.5 text-xs bg-neutral-800 hover:bg-red-900/80 text-neutral-300 hover:text-white rounded-lg border border-neutral-700 transition"
+            >
+              Keluar
+            </button>
+          </div>
+        </header>
+
+        <main className="flex-1 p-4 md:p-8 space-y-6">
+          {/* 1. DASHBOARD */}
+          {activeMenu === 'dashboard' && (
+            <div className="space-y-6">
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                <StatCard title="Total Pelanggan" value={totalCustomers} />
+                <StatCard title="Total Perusahaan" value={companies.length} />
+                <StatCard title="Total Pesanan" value={orders.length} />
+                <StatCard title="Total Produk" value={products.length} />
+                <StatCard title="Stok Produk" value={totalStock} />
+                <StatCard title="Total Penjualan" value={`Rp ${totalSalesAmount.toLocaleString('id-ID')}`} highlight />
+                <StatCard title="Progres Berjalan" value={activeProgressCount} />
+                <StatCard title="Aktivitas Terbaru" value={activities.length} />
+              </div>
+
+              {lowStockProducts.length > 0 && (
+                <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/40 text-xs flex flex-col md:flex-row justify-between items-start md:items-center gap-2">
+                  <div>
+                    <span className="font-bold text-amber-400">⚠ Peringatan Stok Menipis: </span>
+                    <span className="text-neutral-200">
+                      {lowStockProducts.map((p) => `${p.name} (sisa ${p.stock})`).join(', ')}
+                    </span>
+                  </div>
+                  <button
+                    onClick={() => setActiveMenu('inventory')}
+                    className="px-3 py-1.5 bg-amber-500 text-black font-bold rounded-lg shrink-0"
+                  >
+                    Kelola Stok
+                  </button>
+                </div>
+              )}
+
+              <div className="bg-neutral-900 border border-neutral-800 rounded-xl p-5">
+                <h3 className="text-sm font-bold text-amber-400 uppercase tracking-wider mb-4">
+                  Aktivitas Terbaru
+                </h3>
+                {activities.length === 0 ? (
+                  <p className="text-xs text-neutral-400">Belum ada aktivitas tercatat di database.</p>
+                ) : (
+                  <div className="space-y-3">
+                    {activities.slice(0, 10).map((act) => (
+                      <div key={act.id} className="p-3 bg-black border border-neutral-800 rounded-lg flex justify-between items-start gap-4">
+                        <div>
+                          <span className="text-[11px] px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-semibold">
+                            {act.activity_type}
+                          </span>
+                          <span className="text-xs font-bold text-white ml-2">
+                            {act.crm_companies?.company_name || 'Internal'}
+                          </span>
+                          <p className="text-xs text-neutral-300 mt-1">{act.description}</p>
+                        </div>
+                        <div className="text-right text-[11px] text-neutral-500 shrink-0">
+                          <div>{act.crm_users?.full_name || 'Staff'}</div>
+                          <div>{new Date(act.created_at).toLocaleString('id-ID')}</div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* 2. ORDERS */}
+          {activeMenu === 'orders' && (
+            <OrdersModule
+              supabase={supabase}
+              profile={profile}
+              orders={orders}
+              companies={companies}
+              products={products}
+              onRefresh={fetchAllCRMData}
+              logActivity={logActivity}
+            />
+          )}
+
+          {/* 3. CUSTOMERS (B2B & B2C) */}
+          {activeMenu === 'customers' && (
+            <CustomersModule
+              supabase={supabase}
+              profile={profile}
+              customerTab={customerTab}
+              setCustomerTab={setCustomerTab}
+              statusFilter={statusFilter}
+              setStatusFilter={setStatusFilter}
+              companies={companies}
+              customersB2C={customersB2C}
+              onRefresh={fetchAllCRMData}
+              logActivity={logActivity}
+              onOpenCompany={(comp) => {
+                setSelectedCompany(comp);
+                setActiveMenu('companies');
+              }}
+              handleMakeClient={handleMakeClient}
+              handleCompleteProgress={handleCompleteProgress}
+              formatWhatsAppUrl={formatWhatsAppUrl}
+            />
+          )}
+
+          {/* 4. COMPANIES */}
+          {activeMenu === 'companies' && (
+            <CompaniesModule
+              supabase={supabase}
+              companies={companies}
+              contacts={contacts}
+              deals={deals}
+              activities={activities}
+              orders={orders}
+              searchCompany={searchCompany}
+              setSearchCompany={setSearchCompany}
+              selectedCompany={selectedCompany}
+              setSelectedCompany={setSelectedCompany}
+              onRefresh={fetchAllCRMData}
+              logActivity={logActivity}
+              handleMakeClient={handleMakeClient}
+              handleCompleteProgress={handleCompleteProgress}
+              formatWhatsAppUrl={formatWhatsAppUrl}
+            />
+          )}
+
+          {/* 5. CONTACTS */}
+          {activeMenu === 'contacts' && (
+            <ContactsModule
+              supabase={supabase}
+              contacts={contacts}
+              companies={companies}
+              onRefresh={fetchAllCRMData}
+              formatWhatsAppUrl={formatWhatsAppUrl}
+            />
+          )}
+
+          {/* 6. DEALS */}
+          {activeMenu === 'deals' && (
+            <DealsModule
+              supabase={supabase}
+              profile={profile}
+              deals={deals}
+              companies={companies}
+              contacts={contacts}
+              products={products}
+              staffList={staffList}
+              onRefresh={fetchAllCRMData}
+              logActivity={logActivity}
+            />
+          )}
+
+          {/* 7. TASKS & ACTIVITIES */}
+          {activeMenu === 'tasks' && (
+            <TasksModule
+              supabase={supabase}
+              profile={profile}
+              tasks={tasks}
+              companies={companies}
+              contacts={contacts}
+              staffList={staffList}
+              onRefresh={fetchAllCRMData}
+            />
+          )}
+
+          {/* 8. PRODUCTS */}
+          {activeMenu === 'products' && (
+            <ProductsModule
+              supabase={supabase}
+              products={products}
+              onRefresh={fetchAllCRMData}
+              resolveProductImage={resolveProductImage}
+            />
+          )}
+
+          {/* 9. INVENTORY */}
+          {activeMenu === 'inventory' && (
+            <InventoryModule
+              supabase={supabase}
+              profile={profile}
+              products={products}
+              inventoryLogs={inventoryLogs}
+              onRefresh={fetchAllCRMData}
+            />
+          )}
+
+          {/* 10. SALES */}
+          {activeMenu === 'sales' && (
+            <div className="space-y-6">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <StatCard title="Total Penjualan" value={`Rp ${totalSalesAmount.toLocaleString('id-ID')}`} highlight />
+                <StatCard title="Jumlah Pesanan" value={validOrders.length} />
+                <StatCard title="Produk Terjual" value={totalProductsSold} />
+              </div>
+              <div className="bg-neutral-900 border border-neutral-800 rounded-xl p-5 overflow-x-auto">
+                <h3 className="text-sm font-bold text-amber-400 uppercase mb-4">Ringkasan & Riwayat Penjualan</h3>
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-neutral-800 text-neutral-400">
+                    <tr>
+                      <th className="py-2">Tanggal</th>
+                      <th className="py-2">Perusahaan</th>
+                      <th className="py-2">Produk</th>
+                      <th className="py-2">Jumlah</th>
+                      <th className="py-2">Total</th>
+                      <th className="py-2">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-neutral-800">
+                    {orders.map((ord) => (
+                      <tr key={ord.id}>
+                        <td className="py-2.5">{new Date(ord.created_at).toLocaleDateString('id-ID')}</td>
+                        <td className="py-2.5 font-semibold">{ord.crm_companies?.company_name}</td>
+                        <td className="py-2.5">{ord.crm_products?.name}</td>
+                        <td className="py-2.5">{ord.quantity}</td>
+                        <td className="py-2.5 text-amber-400 font-bold">Rp {Number(ord.total_price).toLocaleString('id-ID')}</td>
+                        <td className="py-2.5">{ord.order_status} • {ord.payment_status}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* 11. STAFF / SETTINGS (Khusus Admin) */}
+          {activeMenu === 'staff_settings' && profile.role === 'Admin' && (
+            <StaffSettingsModule
+              supabase={supabase}
+              staffList={staffList}
+              crmSettings={crmSettings}
+              onRefresh={fetchAllCRMData}
+            />
+          )}
+        </main>
+      </div>
+    </div>
+  );
+}
+
+// =========================================================================
+// SUB-KOMPONEN MODUL LENGKAP
+// =========================================================================
+
+function StatCard({ title, value, highlight }) {
+  return (
+    <div className={`p-4 rounded-xl border ${highlight ? 'bg-amber-500/10 border-amber-500/50' : 'bg-neutral-900 border-neutral-800'}`}>
+      <div className="text-xs text-neutral-400">{title}</div>
+      <div className={`text-lg md:text-2xl font-extrabold mt-1 ${highlight ? 'text-amber-400' : 'text-white'}`}>
+        {value}
+      </div>
+    </div>
+  );
+}
+
+function CustomersModule({
+  supabase,
+  profile,
+  customerTab,
+  setCustomerTab,
+  statusFilter,
+  setStatusFilter,
+  companies,
+  customersB2C,
+  onRefresh,
+  logActivity,
+  onOpenCompany,
+  handleMakeClient,
+  handleCompleteProgress,
+  formatWhatsAppUrl,
+}) {
+  const [b2bForm, setB2bForm] = useState({
+    company_name: '',
+    pic_name: '',
+    email: '',
+    phone: '',
+    address: '',
+    business_type: '',
+    npwp: '',
+    notes: '',
+  });
+  const [b2cForm, setB2cForm] = useState({ full_name: '', email: '', phone: '', notes: '' });
+  const [msg, setMsg] = useState('');
+
+  async function submitB2B(e) {
+    e.preventDefault();
+    setMsg('');
+    const { data, error } = await supabase
+      .from('crm_companies')
+      .insert({
+        ...b2bForm,
+        relationship_status: 'Prospect',
+        progress_status: 'In Progress',
+        created_by: profile.id,
+      })
+      .select()
+      .single();
+
+    if (error) {
+      setMsg(`Gagal menyimpan (cegah duplikat): ${error.message}`);
+      return;
+    }
+    await logActivity(data.id, 'Catatan', 'Perusahaan B2B baru ditambahkan dengan status In Progress.');
+    setB2bForm({ company_name: '', pic_name: '', email: '', phone: '', address: '', business_type: '', npwp: '', notes: '' });
+    setMsg('Data perusahaan B2B berhasil disimpan!');
+    onRefresh();
+  }
+
+  async function submitB2C(e) {
+    e.preventDefault();
+    setMsg('');
+    const { error } = await supabase.from('crm_customers_b2c').insert(b2cForm);
+    if (error) {
+      setMsg(`Gagal menyimpan B2C (email sudah ada): ${error.message}`);
+      return;
+    }
+    setB2cForm({ full_name: '', email: '', phone: '', notes: '' });
+    setMsg('Pelanggan B2C berhasil disimpan!');
+    onRefresh();
+  }
+
+  const filteredCompanies = companies.filter((c) => {
+    if (statusFilter === 'ALL') return true;
+    return c.relationship_status === statusFilter || c.progress_status === statusFilter;
+  });
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap justify-between items-center gap-3">
+        <div className="flex gap-2">
+          {['B2B', 'B2C'].map((t) => (
+            <button
+              key={t}
+              onClick={() => setCustomerTab(t)}
+              className={`px-4 py-2 rounded-lg text-xs font-bold ${
+                customerTab === t ? 'bg-amber-500 text-black' : 'bg-neutral-900 text-neutral-300 border border-neutral-800'
+              }`}
+            >
+              Pelanggan {t}
+            </button>
+          ))}
+        </div>
+
+        {customerTab === 'B2B' && (
+          <div className="flex gap-1.5 flex-wrap">
+            {['ALL', 'Prospect', 'Client', 'In Progress', 'Completed'].map((f) => (
+              <button
+                key={f}
+                onClick={() => setStatusFilter(f)}
+                className={`px-2.5 py-1 rounded text-[11px] ${
+                  statusFilter === f ? 'bg-amber-500/20 text-amber-300 border border-amber-500/50 font-bold' : 'bg-neutral-900 text-neutral-400'
+                }`}
+              >
+                {f}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {msg && <div className="p-3 bg-amber-500/20 border border-amber-500 text-amber-200 rounded-lg text-xs">{msg}</div>}
+
+      {customerTab === 'B2B' ? (
+        <>
+          <form onSubmit={submitB2B} className="bg-neutral-900 border border-neutral-800 rounded-xl p-5 grid grid-cols-1 md:grid-cols-2 gap-4">
+            <h3 className="md:col-span-2 text-sm font-bold text-amber-400">Input Data Perusahaan (B2B)</h3>
+            <input required placeholder="Nama Perusahaan *" value={b2bForm.company_name} onChange={(e) => setB2bForm({ ...b2bForm, company_name: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs" />
+            <input required placeholder="Nama PIC / Kontak Utama *" value={b2bForm.pic_name} onChange={(e) => setB2bForm({ ...b2bForm, pic_name: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs" />
+            <input required type="email" placeholder="Email Perusahaan *" value={b2bForm.email} onChange={(e) => setB2bForm({ ...b2bForm, email: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs" />
+            <input required placeholder="Nomor Telepon *" value={b2bForm.phone} onChange={(e) => setB2bForm({ ...b2bForm, phone: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs" />
+            <input required placeholder="Alamat Perusahaan *" value={b2bForm.address} onChange={(e) => setB2bForm({ ...b2bForm, address: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs" />
+            <input required placeholder="Jenis Bisnis *" value={b2bForm.business_type} onChange={(e) => setB2bForm({ ...b2bForm, business_type: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs" />
+            <input placeholder="NPWP (Opsional)" value={b2bForm.npwp} onChange={(e) => setB2bForm({ ...b2bForm, npwp: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs" />
+            <input placeholder="Catatan (Opsional)" value={b2bForm.notes} onChange={(e) => setB2bForm({ ...b2bForm, notes: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs" />
+            <button type="submit" className="md:col-span-2 py-2.5 bg-amber-500 text-black font-bold rounded-lg text-xs">
+              Submit Data
+            </button>
+          </form>
+
+          <div className="space-y-3">
+            {filteredCompanies.map((comp) => (
+              <div key={comp.id} className="bg-neutral-900 border border-neutral-800 rounded-xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-bold text-sm text-white">{comp.company_name}</span>
+                    <span className={`text-[10px] px-2 py-0.5 rounded font-bold ${comp.relationship_status === 'Client' ? 'bg-emerald-500/20 text-emerald-300' : 'bg-neutral-800 text-neutral-300'}`}>
+                      {comp.relationship_status}
+                    </span>
+                    <span className={`text-[10px] px-2 py-0.5 rounded font-bold ${comp.progress_status === 'Completed' ? 'bg-amber-500/20 text-amber-300' : 'bg-blue-500/20 text-blue-300'}`}>
+                      {comp.progress_status}
+                    </span>
+                  </div>
+                  <div className="text-xs text-neutral-400 mt-1">PIC: {comp.pic_name} • {comp.phone} • {comp.business_type}</div>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <a
+                    href={formatWhatsAppUrl(comp.phone, `Halo ${comp.pic_name} (${comp.company_name}), kami dari tim Magnum ingin melakukan follow-up.`)}
+                    target="_blank"
+                    rel="noreferrer"
+                    onClick={() => logActivity(comp.id, 'Follow-up', `Follow-up WhatsApp dikirim ke PIC ${comp.pic_name}`)}
+                    className="px-3 py-1.5 bg-neutral-800 hover:bg-emerald-900/60 text-emerald-300 rounded text-xs"
+                  >
+                    WA PIC
+                  </a>
+                  <button onClick={() => onOpenCompany(comp)} className="px-3 py-1.5 bg-neutral-800 hover:bg-neutral-700 rounded text-xs">
+                    Detail
+                  </button>
+                  {comp.relationship_status === 'Prospect' && (
+                    <button onClick={() => handleMakeClient(comp)} className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold rounded text-xs">
+                      Jadikan Klien
+                    </button>
+                  )}
+                  {comp.progress_status === 'In Progress' && (
+                    <button onClick={() => handleCompleteProgress(comp)} className="px-3 py-1.5 bg-amber-500 hover:bg-amber-400 text-black font-bold rounded text-xs">
+                      Selesaikan Progres
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </>
+      ) : (
+        <div className="space-y-4">
+          <form onSubmit={submitB2C} className="bg-neutral-900 border border-neutral-800 rounded-xl p-5 grid grid-cols-1 md:grid-cols-2 gap-4">
+            <h3 className="md:col-span-2 text-sm font-bold text-amber-400">Input Pelanggan B2C (Anti Duplikat)</h3>
+            <input required placeholder="Nama Pelanggan *" value={b2cForm.full_name} onChange={(e) => setB2cForm({ ...b2cForm, full_name: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs" />
+            <input required type="email" placeholder="Email *" value={b2cForm.email} onChange={(e) => setB2cForm({ ...b2cForm, email: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs" />
+            <input required placeholder="Nomor Telepon *" value={b2cForm.phone} onChange={(e) => setB2cForm({ ...b2cForm, phone: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs" />
+            <input placeholder="Catatan" value={b2cForm.notes} onChange={(e) => setB2cForm({ ...b2cForm, notes: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs" />
+            <button type="submit" className="md:col-span-2 py-2.5 bg-amber-500 text-black font-bold rounded-lg text-xs">
+              Simpan Pelanggan B2C
+            </button>
+          </form>
+
+          <div className="bg-neutral-900 border border-neutral-800 rounded-xl p-4 space-y-2">
+            {customersB2C.map((c) => (
+              <div key={c.id} className="p-3 bg-black border border-neutral-800 rounded-lg flex justify-between text-xs">
+                <div>
+                  <div className="font-bold text-white">{c.full_name}</div>
+                  <div className="text-neutral-400">{c.email} • {c.phone}</div>
+                </div>
+                <div className="text-neutral-500">{c.notes}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function CompaniesModule({
+  supabase,
+  companies,
+  contacts,
+  deals,
+  activities,
+  orders,
+  searchCompany,
+  setSearchCompany,
+  selectedCompany,
+  setSelectedCompany,
+  onRefresh,
+  logActivity,
+  handleMakeClient,
+  handleCompleteProgress,
+  formatWhatsAppUrl,
+}) {
+  const [actType, setActType] = useState('Catatan');
+  const [actDesc, setActDesc] = useState('');
+  const [editingCompany, setEditingCompany] = useState(false);
+  const [editForm, setEditForm] = useState(null);
+
+  const filtered = companies.filter((c) =>
+    c.company_name.toLowerCase().includes(searchCompany.toLowerCase())
+  );
+
+  async function addActivity(e) {
+    e.preventDefault();
+    if (!selectedCompany || !actDesc.trim()) return;
+    await logActivity(selectedCompany.id, actType, actDesc);
+    setActDesc('');
+    onRefresh();
+  }
+
+  async function saveCompanyEdit(e) {
+    e.preventDefault();
+    const { error } = await supabase
+      .from('crm_companies')
+      .update({
+        company_name: editForm.company_name,
+        pic_name: editForm.pic_name,
+        email: editForm.email,
+        phone: editForm.phone,
+        address: editForm.address,
+        business_type: editForm.business_type,
+        npwp: editForm.npwp,
+        notes: editForm.notes,
+      })
+      .eq('id', selectedCompany.id);
+    if (!error) {
+      await logActivity(selectedCompany.id, 'Catatan', 'Informasi profil perusahaan diperbarui.');
+      setSelectedCompany({ ...selectedCompany, ...editForm });
+      setEditingCompany(false);
+      onRefresh();
+    }
+  }
+
+  if (selectedCompany) {
+    const compContacts = contacts.filter((ct) => ct.company_id === selectedCompany.id);
+    const compDeals = deals.filter((d) => d.company_id === selectedCompany.id);
+    const compActs = activities.filter((a) => a.company_id === selectedCompany.id);
+    const compOrders = orders.filter((o) => o.company_id === selectedCompany.id);
+
+    return (
+      <div className="space-y-6">
+        <div className="flex justify-between items-center">
+          <button onClick={() => { setSelectedCompany(null); setEditingCompany(false); }} className="text-xs text-amber-400 hover:underline">
+            ← Kembali ke Daftar Perusahaan
+          </button>
+          <div className="flex gap-2">
+            <a
+              href={formatWhatsAppUrl(selectedCompany.phone, `Halo ${selectedCompany.pic_name},`)}
+              target="_blank"
+              rel="noreferrer"
+              className="px-3 py-1.5 bg-emerald-900/60 text-emerald-300 rounded-lg text-xs"
+            >
+              WhatsApp PIC
+            </a>
+            <button
+              onClick={() => {
+                setEditForm({ ...selectedCompany });
+                setEditingCompany(!editingCompany);
+              }}
+              className="px-3 py-1.5 bg-neutral-800 hover:bg-neutral-700 rounded-lg text-xs"
+            >
+              {editingCompany ? 'Batal Edit' : 'Edit Profil'}
+            </button>
+          </div>
+        </div>
+
+        {editingCompany && editForm ? (
+          <form onSubmit={saveCompanyEdit} className="bg-neutral-900 border border-amber-500/40 rounded-xl p-5 grid grid-cols-1 md:grid-cols-2 gap-4">
+            <h4 className="md:col-span-2 text-sm font-bold text-amber-400">Edit Perusahaan</h4>
+            <input required value={editForm.company_name} onChange={(e) => setEditForm({ ...editForm, company_name: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs" />
+            <input required value={editForm.pic_name} onChange={(e) => setEditForm({ ...editForm, pic_name: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs" />
+            <input required value={editForm.email} onChange={(e) => setEditForm({ ...editForm, email: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs" />
+            <input required value={editForm.phone} onChange={(e) => setEditForm({ ...editForm, phone: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs" />
+            <input required value={editForm.address} onChange={(e) => setEditForm({ ...editForm, address: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs" />
+            <input required value={editForm.business_type} onChange={(e) => setEditForm({ ...editForm, business_type: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs" />
+            <input placeholder="NPWP" value={editForm.npwp || ''} onChange={(e) => setEditForm({ ...editForm, npwp: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs" />
+            <input placeholder="Catatan" value={editForm.notes || ''} onChange={(e) => setEditForm({ ...editForm, notes: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs" />
+            <button type="submit" className="md:col-span-2 py-2.5 bg-amber-500 text-black font-bold rounded-lg text-xs">Simpan Perubahan</button>
+          </form>
+        ) : (
+          <div className="bg-neutral-900 border border-amber-500/40 rounded-xl p-5 flex flex-col md:flex-row justify-between gap-4">
+            <div>
+              <h3 className="text-lg font-bold text-white">{selectedCompany.company_name}</h3>
+              <p className="text-xs text-neutral-400 mt-1">
+                PIC: {selectedCompany.pic_name} | {selectedCompany.email} | {selectedCompany.phone}
+              </p>
+              <p className="text-xs text-neutral-400 mt-0.5">
+                Alamat: {selectedCompany.address} • Bisnis: {selectedCompany.business_type} • NPWP: {selectedCompany.npwp || '-'}
+              </p>
+              <div className="flex gap-2 mt-3">
+                <span className="text-xs px-2.5 py-1 rounded bg-emerald-500/20 text-emerald-300 font-bold">
+                  Hubungan: {selectedCompany.relationship_status}
+                </span>
+                <span className="text-xs px-2.5 py-1 rounded bg-amber-500/20 text-amber-300 font-bold">
+                  Progres: {selectedCompany.progress_status}
+                </span>
+              </div>
+            </div>
+            <div className="flex flex-col gap-2 justify-center">
+              {selectedCompany.relationship_status === 'Prospect' && (
+                <button onClick={() => handleMakeClient(selectedCompany)} className="px-4 py-2 bg-emerald-600 text-white font-bold rounded-lg text-xs">
+                  Jadikan Klien
+                </button>
+              )}
+              {selectedCompany.progress_status === 'In Progress' && (
+                <button onClick={() => handleCompleteProgress(selectedCompany)} className="px-4 py-2 bg-amber-500 text-black font-bold rounded-lg text-xs">
+                  Selesaikan Progres
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Activity Timeline */}
+        <div className="bg-neutral-900 border border-neutral-800 rounded-xl p-5 space-y-4">
+          <h4 className="text-sm font-bold text-amber-400 uppercase">Activity Timeline</h4>
+          <form onSubmit={addActivity} className="flex flex-col md:flex-row gap-2">
+            <select value={actType} onChange={(e) => setActType(e.target.value)} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs">
+              {['Catatan', 'Panggilan', 'Pertemuan', 'Kunjungan', 'Follow-up'].map((t) => (
+                <option key={t} value={t}>{t}</option>
+              ))}
+            </select>
+            <input
+              required
+              placeholder="Tulis keterangan aktivitas..."
+              value={actDesc}
+              onChange={(e) => setActDesc(e.target.value)}
+              className="flex-1 p-2.5 bg-black border border-neutral-700 rounded-lg text-xs"
+            />
+            <button type="submit" className="px-4 py-2.5 bg-amber-500 text-black font-bold rounded-lg text-xs">
+              Tambah Aktivitas
+            </button>
+          </form>
+
+          <div className="space-y-2">
+            {compActs.map((a) => (
+              <div key={a.id} className="p-3 bg-black border border-neutral-800 rounded-lg text-xs flex justify-between">
+                <div>
+                  <span className="text-amber-400 font-bold">[{a.activity_type}]</span> {a.description}
+                </div>
+                <div className="text-neutral-500 text-[11px]">
+                  {a.crm_users?.full_name} • {new Date(a.created_at).toLocaleString('id-ID')}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+          <div className="bg-neutral-900 border border-neutral-800 rounded-xl p-4">
+            <div className="font-bold text-amber-400 mb-2">Kontak Terkait ({compContacts.length})</div>
+            {compContacts.map((c) => <div key={c.id} className="py-1 border-b border-neutral-800">{c.name} ({c.position})</div>)}
+          </div>
+          <div className="bg-neutral-900 border border-neutral-800 rounded-xl p-4">
+            <div className="font-bold text-amber-400 mb-2">Deals ({compDeals.length})</div>
+            {compDeals.map((d) => <div key={d.id} className="py-1 border-b border-neutral-800">{d.title} — {d.stage}</div>)}
+          </div>
+          <div className="bg-neutral-900 border border-neutral-800 rounded-xl p-4">
+            <div className="font-bold text-amber-400 mb-2">Pesanan B2B ({compOrders.length})</div>
+            {compOrders.map((o) => <div key={o.id} className="py-1 border-b border-neutral-800">{o.crm_products?.name} ({o.quantity}x) — {o.order_status}</div>)}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <input
+        type="text"
+        placeholder="Cari perusahaan berdasarkan nama..."
+        value={searchCompany}
+        onChange={(e) => setSearchCompany(e.target.value)}
+        className="w-full md:w-80 p-2.5 bg-neutral-900 border border-neutral-700 rounded-lg text-xs"
+      />
+      <div className="space-y-2">
+        {filtered.map((c) => (
+          <div key={c.id} className="p-4 bg-neutral-900 border border-neutral-800 rounded-xl flex justify-between items-center">
+            <div>
+              <div className="font-bold text-sm">{c.company_name}</div>
+              <div className="text-xs text-neutral-400">PIC: {c.pic_name} • {c.relationship_status} • {c.progress_status}</div>
+            </div>
+            <button onClick={() => setSelectedCompany(c)} className="px-3.5 py-1.5 bg-amber-500 text-black font-bold rounded-lg text-xs">
+              Buka Detail
+            </button>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function ContactsModule({ supabase, contacts, companies, onRefresh, formatWhatsAppUrl }) {
+  const [form, setForm] = useState({ company_id: '', name: '', position: '', email: '', phone: '' });
+  const [editId, setEditId] = useState(null);
+
+  async function saveContact(e) {
+    e.preventDefault();
+    if (editId) {
+      await supabase.from('crm_contacts').update(form).eq('id', editId);
+      setEditId(null);
+    } else {
+      await supabase.from('crm_contacts').insert(form);
+    }
+    setForm({ company_id: '', name: '', position: '', email: '', phone: '' });
+    onRefresh();
+  }
+
+  function startEdit(ct) {
+    setEditId(ct.id);
+    setForm({
+      company_id: ct.company_id || '',
+      name: ct.name,
+      position: ct.position,
+      email: ct.email,
+      phone: ct.phone,
+    });
+  }
+
+  return (
+    <div className="space-y-6">
+      <form onSubmit={saveContact} className="bg-neutral-900 border border-neutral-800 rounded-xl p-5 grid grid-cols-1 md:grid-cols-2 gap-4">
+        <h3 className="md:col-span-2 text-sm font-bold text-amber-400">
+          {editId ? 'Edit Kontak Perusahaan' : 'Tambah Kontak Perusahaan'}
+        </h3>
+        <select required value={form.company_id} onChange={(e) => setForm({ ...form, company_id: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs">
+          <option value="">-- Pilih Perusahaan --</option>
+          {companies.map((c) => <option key={c.id} value={c.id}>{c.company_name}</option>)}
+        </select>
+        <input required placeholder="Nama Kontak *" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs" />
+        <input required placeholder="Jabatan *" value={form.position} onChange={(e) => setForm({ ...form, position: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs" />
+        <input required type="email" placeholder="Email *" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs" />
+        <input required placeholder="Nomor Telepon *" value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs" />
+        <button type="submit" className="md:col-span-2 py-2.5 bg-amber-500 text-black font-bold rounded-lg text-xs">
+          {editId ? 'Perbarui Kontak' : 'Simpan Kontak'}
+        </button>
+      </form>
+
+      <div className="space-y-2">
+        {contacts.map((ct) => (
+          <div key={ct.id} className="p-4 bg-neutral-900 border border-neutral-800 rounded-xl text-xs flex justify-between items-center gap-3">
+            <div>
+              <div className="font-bold text-sm text-white">{ct.name} — <span className="text-amber-400">{ct.position}</span></div>
+              <div className="text-neutral-400">{ct.crm_companies?.company_name} • {ct.email} • {ct.phone}</div>
+            </div>
+            <div className="flex gap-2">
+              <a href={formatWhatsAppUrl(ct.phone)} target="_blank" rel="noreferrer" className="px-3 py-1.5 bg-emerald-900/60 text-emerald-300 rounded">
+                WA
+              </a>
+              <button onClick={() => startEdit(ct)} className="px-3 py-1.5 bg-neutral-800 hover:bg-neutral-700 rounded">
+                Edit
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function DealsModule({ supabase, profile, deals, companies, contacts, products, staffList, onRefresh, logActivity }) {
+  const [form, setForm] = useState({
+    title: '',
+    company_id: '',
+    contact_id: '',
+    product_id: '',
+    estimated_value: '',
+    assigned_staff: '',
+    follow_up_date: '',
+    notes: '',
+  });
+
+  const STAGES = ['New Lead', 'Contacted', 'Negotiation', 'Won', 'Lost'];
+
+  async function addDeal(e) {
+    e.preventDefault();
+    const { error } = await supabase.from('crm_deals').insert({
+      ...form,
+      contact_id: form.contact_id || null,
+      product_id: form.product_id || null,
+      estimated_value: Number(form.estimated_value || 0),
+      assigned_staff: form.assigned_staff || profile.id,
+      stage: 'New Lead',
+    });
+    if (!error) {
+      await logActivity(form.company_id, 'Catatan', `Peluang penjualan baru: ${form.title}`);
+      setForm({ title: '', company_id: '', contact_id: '', product_id: '', estimated_value: '', assigned_staff: '', follow_up_date: '', notes: '' });
+      onRefresh();
+    }
+  }
+
+  async function updateStage(deal, newStage) {
+    await supabase.from('crm_deals').update({ stage: newStage }).eq('id', deal.id);
+    await logActivity(deal.company_id, 'Perubahan status', `Stage deal "${deal.title}" diubah menjadi ${newStage}`);
+    onRefresh();
+  }
+
+  async function convertDealToOrder(deal) {
+    if (!deal.product_id) return alert('Pilih produk pada deal terlebih dahulu.');
+    const prod = products.find((p) => p.id === deal.product_id);
+    if (!prod || prod.stock < 1) return alert('Stok produk tidak mencukupi.');
+
+    await supabase.from('crm_orders').insert({
+      company_id: deal.company_id,
+      product_id: deal.product_id,
+      quantity: 1,
+      total_price: prod.price,
+      order_status: 'Pending',
+      payment_status: 'Unpaid',
+      created_by: profile.id,
+    });
+    await logActivity(deal.company_id, 'Riwayat transaksi', `Deal "${deal.title}" (Won) dilanjutkan menjadi Pesanan B2B.`);
+    alert('Deal berhasil dilanjutkan menjadi Pesanan B2B di menu Orders!');
+    onRefresh();
+  }
+
+  return (
+    <div className="space-y-6">
+      {/* Ringkasan Pipeline per Tahap */}
+      <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+        {STAGES.map((st) => {
+          const items = deals.filter((d) => d.stage === st);
+          const sumVal = items.reduce((acc, cur) => acc + Number(cur.estimated_value || 0), 0);
+          return (
+            <div key={st} className="p-3 bg-neutral-900 border border-neutral-800 rounded-xl">
+              <div className="text-[11px] font-bold text-amber-400">{st} ({items.length})</div>
+              <div className="text-xs font-extrabold text-white mt-1">Rp {sumVal.toLocaleString('id-ID')}</div>
+            </div>
+          );
+        })}
+      </div>
+
+      <form onSubmit={addDeal} className="bg-neutral-900 border border-neutral-800 rounded-xl p-5 grid grid-cols-1 md:grid-cols-2 gap-4">
+        <h3 className="md:col-span-2 text-sm font-bold text-amber-400">Tambah Peluang Penjualan (Deal B2B)</h3>
+        <input required placeholder="Nama Peluang *" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs" />
+        <select required value={form.company_id} onChange={(e) => setForm({ ...form, company_id: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs">
+          <option value="">-- Perusahaan Terkait * --</option>
+          {companies.map((c) => <option key={c.id} value={c.id}>{c.company_name}</option>)}
+        </select>
+        <select value={form.contact_id} onChange={(e) => setForm({ ...form, contact_id: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs">
+          <option value="">-- Kontak Terkait --</option>
+          {contacts.map((ct) => <option key={ct.id} value={ct.id}>{ct.name}</option>)}
+        </select>
+        <select value={form.product_id} onChange={(e) => setForm({ ...form, product_id: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs">
+          <option value="">-- Produk Diminati --</option>
+          {products.map((p) => <option key={p.id} value={p.id}>{p.name} (Rp {Number(p.price).toLocaleString('id-ID')})</option>)}
+        </select>
+        <input type="number" placeholder="Estimasi Nilai Transaksi (Rp)" value={form.estimated_value} onChange={(e) => setForm({ ...form, estimated_value: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs" />
+        <select value={form.assigned_staff} onChange={(e) => setForm({ ...form, assigned_staff: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs">
+          <option value="">-- Staff Penanggung Jawab --</option>
+          {staffList.map((s) => <option key={s.id} value={s.id}>{s.full_name} ({s.username})</option>)}
+        </select>
+        <input type="date" value={form.follow_up_date} onChange={(e) => setForm({ ...form, follow_up_date: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs" />
+        <input placeholder="Catatan" value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs" />
+        <button type="submit" className="md:col-span-2 py-2.5 bg-amber-500 text-black font-bold rounded-lg text-xs">Simpan Deal</button>
+      </form>
+
+      <div className="space-y-3">
+        {deals.map((d) => (
+          <div key={d.id} className="p-4 bg-neutral-900 border border-neutral-800 rounded-xl flex flex-col md:flex-row justify-between gap-3 text-xs">
+            <div>
+              <div className="font-bold text-sm text-white">{d.title}</div>
+              <div className="text-neutral-400">
+                {d.crm_companies?.company_name} • Est: Rp {Number(d.estimated_value).toLocaleString('id-ID')} • Follow-up: {d.follow_up_date || '-'}
+              </div>
+            </div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <select value={d.stage} onChange={(e) => updateStage(d, e.target.value)} className="p-1.5 bg-black border border-amber-500/40 rounded text-amber-300">
+                {STAGES.map((st) => (
+                  <option key={st} value={st}>{st}</option>
+                ))}
+              </select>
+              {d.stage === 'Won' && (
+                <button onClick={() => convertDealToOrder(d)} className="px-3 py-1.5 bg-emerald-600 text-white font-bold rounded">
+                  Buat Pesanan B2B
+                </button>
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function TasksModule({ supabase, profile, tasks, companies, contacts, staffList, onRefresh }) {
+  const [form, setForm] = useState({ task_name: '', company_id: '', contact_id: '', assigned_staff: '', due_date: '', notes: '' });
+
+  async function addTask(e) {
+    e.preventDefault();
+    await supabase.from('crm_tasks').insert({
+      ...form,
+      contact_id: form.contact_id || null,
+      assigned_staff: form.assigned_staff || profile.id,
+      status: 'Pending',
+    });
+    setForm({ task_name: '', company_id: '', contact_id: '', assigned_staff: '', due_date: '', notes: '' });
+    onRefresh();
+  }
+
+  async function toggleTask(task) {
+    const next = task.status === 'Pending' ? 'Done' : 'Pending';
+    await supabase.from('crm_tasks').update({ status: next }).eq('id', task.id);
+    onRefresh();
+  }
+
+  return (
+    <div className="space-y-6">
+      <form onSubmit={addTask} className="bg-neutral-900 border border-neutral-800 rounded-xl p-5 grid grid-cols-1 md:grid-cols-2 gap-4">
+        <h3 className="md:col-span-2 text-sm font-bold text-amber-400">Buat Tugas & Pengingat Follow-Up</h3>
+        <input required placeholder="Nama Tugas *" value={form.task_name} onChange={(e) => setForm({ ...form, task_name: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs" />
+        <select required value={form.company_id} onChange={(e) => setForm({ ...form, company_id: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs">
+          <option value="">-- Perusahaan Terkait * --</option>
+          {companies.map((c) => <option key={c.id} value={c.id}>{c.company_name}</option>)}
+        </select>
+        <select value={form.contact_id} onChange={(e) => setForm({ ...form, contact_id: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs">
+          <option value="">-- Kontak Terkait --</option>
+          {contacts.map((ct) => <option key={ct.id} value={ct.id}>{ct.name}</option>)}
+        </select>
+        <select value={form.assigned_staff} onChange={(e) => setForm({ ...form, assigned_staff: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs">
+          <option value="">-- Staff Penanggung Jawab --</option>
+          {staffList.map((s) => <option key={s.id} value={s.id}>{s.full_name}</option>)}
+        </select>
+        <input required type="date" value={form.due_date} onChange={(e) => setForm({ ...form, due_date: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs" />
+        <input placeholder="Catatan Tindak Lanjut" value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs" />
+        <button type="submit" className="md:col-span-2 py-2.5 bg-amber-500 text-black font-bold rounded-lg text-xs">Simpan Tugas</button>
+      </form>
+
+      <div className="space-y-2">
+        {tasks.map((t) => (
+          <div key={t.id} className="p-4 bg-neutral-900 border border-neutral-800 rounded-xl flex justify-between items-center text-xs">
+            <div>
+              <div className={`font-bold text-sm ${t.status === 'Done' ? 'line-through text-neutral-500' : 'text-white'}`}>{t.task_name}</div>
+              <div className="text-neutral-400">
+                {t.crm_companies?.company_name} • PIC: {t.crm_users?.full_name || 'Staff'} • Jadwal: {t.due_date}
+              </div>
+            </div>
+            <button onClick={() => toggleTask(t)} className={`px-3 py-1.5 rounded font-bold ${t.status === 'Done' ? 'bg-emerald-600 text-white' : 'bg-amber-500 text-black'}`}>
+              {t.status}
+            </button>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function ProductsModule({ supabase, products, onRefresh, resolveProductImage }) {
+  const [form, setForm] = useState({ name: '', image_url: '', description: '', price: '', stock: '' });
+  const [editId, setEditId] = useState(null);
+
+  async function saveProduct(e) {
+    e.preventDefault();
+    const payload = {
+      name: form.name,
+      image_url: form.image_url,
+      description: form.description,
+      price: Number(form.price),
+      stock: Math.max(0, Number(form.stock)),
+      is_available: Number(form.stock) > 0,
+    };
+
+    if (editId) {
+      await supabase.from('crm_products').update(payload).eq('id', editId);
+      setEditId(null);
+    } else {
+      await supabase.from('crm_products').insert(payload);
+    }
+    setForm({ name: '', image_url: '', description: '', price: '', stock: '' });
+    onRefresh();
+  }
+
+  function startEdit(p) {
+    setEditId(p.id);
+    setForm({
+      name: p.name,
+      image_url: p.image_url || '',
+      description: p.description || '',
+      price: p.price,
+      stock: p.stock,
+    });
+  }
+
+  async function deleteProduct(prod) {
+    if (!window.confirm(`Konfirmasi: Hapus produk "${prod.name}"?`)) return;
+    await supabase.from('crm_products').delete().eq('id', prod.id);
+    onRefresh();
+  }
+
+  return (
+    <div className="space-y-6">
+      <form onSubmit={saveProduct} className="bg-neutral-900 border border-neutral-800 rounded-xl p-5 grid grid-cols-1 md:grid-cols-2 gap-4">
+        <h3 className="md:col-span-2 text-sm font-bold text-amber-400">
+          {editId ? 'Edit Produk Magnum' : 'Tambah Produk Magnum'}
+        </h3>
+        <input required placeholder="Nama Produk *" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs" />
+        <input placeholder="URL Gambar Produk (https://...)" value={form.image_url} onChange={(e) => setForm({ ...form, image_url: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs" />
+        <input required type="number" min="0" placeholder="Harga (Rp) *" value={form.price} onChange={(e) => setForm({ ...form, price: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs" />
+        <input required type="number" min="0" placeholder="Stok *" value={form.stock} onChange={(e) => setForm({ ...form, stock: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs" />
+        <input placeholder="Deskripsi Produk" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} className="md:col-span-2 p-2.5 bg-black border border-neutral-700 rounded-lg text-xs" />
+        <button type="submit" className="md:col-span-2 py-2.5 bg-amber-500 text-black font-bold rounded-lg text-xs">
+          {editId ? 'Perbarui Produk' : 'Simpan Produk'}
+        </button>
+      </form>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        {products.map((p, idx) => (
+          <div key={p.id} className="p-4 bg-neutral-900 border border-neutral-800 rounded-xl flex justify-between items-center text-xs gap-3">
+            <div className="flex items-center gap-3">
+              <img src={resolveProductImage(p, idx)} alt={p.name} className="w-12 h-12 rounded object-cover border border-neutral-700" />
+              <div>
+                <div className="font-bold text-sm text-white">{p.name}</div>
+                <div className="text-amber-400 font-bold mt-0.5">Rp {Number(p.price).toLocaleString('id-ID')}</div>
+                <div className="text-neutral-400 mt-0.5">Stok: {p.stock} • {p.is_available ? 'Tersedia' : 'Habis'}</div>
+              </div>
+            </div>
+            <div className="flex gap-2">
+              <button onClick={() => startEdit(p)} className="px-3 py-1.5 bg-neutral-800 hover:bg-neutral-700 rounded">
+                Edit
+              </button>
+              <button onClick={() => deleteProduct(p)} className="px-3 py-1.5 bg-red-900/70 text-red-200 rounded">
+                Hapus
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function InventoryModule({ supabase, profile, products, inventoryLogs, onRefresh }) {
+  const [selectedProdId, setSelectedProdId] = useState('');
+  const [delta, setDelta] = useState('');
+  const [reason, setReason] = useState('');
+
+  async function updateStock(e) {
+    e.preventDefault();
+    const prod = products.find((p) => p.id === selectedProdId);
+    if (!prod) return;
+    const change = Number(delta);
+    const nextStock = prod.stock + change;
+
+    if (nextStock < 0) {
+      alert('Ditolak: Stok tidak boleh menjadi negatif!');
+      return;
+    }
+
+    await supabase.from('crm_products').update({ stock: nextStock, is_available: nextStock > 0 }).eq('id', prod.id);
+    await supabase.from('crm_inventory_logs').insert({
+      product_id: prod.id,
+      change_amount: change,
+      final_stock: nextStock,
+      reason: reason || 'Penyesuaian stok manual',
+      updated_by: profile.id,
+    });
+    setDelta('');
+    setReason('');
+    onRefresh();
+  }
+
+  return (
+    <div className="space-y-6">
+      <form onSubmit={updateStock} className="bg-neutral-900 border border-neutral-800 rounded-xl p-5 grid grid-cols-1 md:grid-cols-3 gap-4">
+        <h3 className="md:col-span-3 text-sm font-bold text-amber-400">Perbarui Stok & Catat Riwayat</h3>
+        <select required value={selectedProdId} onChange={(e) => setSelectedProdId(e.target.value)} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs">
+          <option value="">-- Pilih Produk --</option>
+          {products.map((p) => <option key={p.id} value={p.id}>{p.name} (Stok: {p.stock})</option>)}
+        </select>
+        <input required type="number" placeholder="Perubahan (+10 atau -5)" value={delta} onChange={(e) => setDelta(e.target.value)} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs" />
+        <input required placeholder="Keterangan / Alasan" value={reason} onChange={(e) => setReason(e.target.value)} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs" />
+        <button type="submit" className="md:col-span-3 py-2.5 bg-amber-500 text-black font-bold rounded-lg text-xs">Simpan Perubahan Stok</button>
+      </form>
+
+      <div className="bg-neutral-900 border border-neutral-800 rounded-xl p-5 space-y-2 text-xs">
+        <h4 className="font-bold text-amber-400 uppercase mb-2">Riwayat Perubahan Stok</h4>
+        {inventoryLogs.map((log) => (
+          <div key={log.id} className="p-3 bg-black border border-neutral-800 rounded-lg flex justify-between">
+            <div>
+              <span className="font-bold text-white">{log.crm_products?.name}</span> ({log.change_amount > 0 ? `+${log.change_amount}` : log.change_amount}) → Akhir: <strong>{log.final_stock}</strong>
+              <div className="text-neutral-400">{log.reason}</div>
+            </div>
+            <div className="text-neutral-500 text-right">
+              <div>{log.crm_users?.full_name}</div>
+              <div>{new Date(log.created_at).toLocaleString('id-ID')}</div>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function OrdersModule({ supabase, profile, orders, companies, products, onRefresh, logActivity }) {
+  const [companyId, setCompanyId] = useState('');
+  const [productId, setProductId] = useState('');
+  const [qty, setQty] = useState(1);
+
+  const selectedProd = products.find((p) => p.id === productId);
+  const calculatedTotal = selectedProd ? Number(selectedProd.price) * Number(qty || 0) : 0;
+
+  async function createOrder(e) {
+    e.preventDefault();
+    if (!selectedProd || qty < 1) return;
+    if (selectedProd.stock < qty) {
+      alert(`Stok tidak mencukupi! Sisa stok ${selectedProd.name}: ${selectedProd.stock}`);
+      return;
+    }
+
+    const { error } = await supabase.from('crm_orders').insert({
+      company_id: companyId,
+      product_id: productId,
+      quantity: Number(qty),
+      total_price: calculatedTotal,
+      order_status: 'Pending',
+      payment_status: 'Unpaid',
+      created_by: profile.id,
+    });
+
+    if (!error) {
+      const nextStock = selectedProd.stock - Number(qty);
+      await supabase.from('crm_products').update({ stock: nextStock, is_available: nextStock > 0 }).eq('id', selectedProd.id);
+      await logActivity(companyId, 'Riwayat transaksi', `Pesanan baru: ${selectedProd.name} (${qty}x) senilai Rp ${calculatedTotal.toLocaleString('id-ID')}`);
+      setCompanyId('');
+      setProductId('');
+      setQty(1);
+      onRefresh();
+    }
+  }
+
+  async function updateOrderStatus(ord, field, val) {
+    await supabase.from('crm_orders').update({ [field]: val }).eq('id', ord.id);
+    onRefresh();
+  }
+
+  function copyOrderSummary(ord) {
+    const text = `MAGNUM B2B ORDER\nPerusahaan: ${ord.crm_companies?.company_name}\nProduk: ${ord.crm_products?.name} (${ord.quantity}x)\nTotal: Rp ${Number(ord.total_price).toLocaleString('id-ID')}\nStatus Pesanan: ${ord.order_status}\nStatus Pembayaran: ${ord.payment_status}`;
+    navigator.clipboard?.writeText(text);
+    alert('Ringkasan pesanan berhasil disalin!');
+  }
+
+  return (
+    <div className="space-y-6">
+      <form onSubmit={createOrder} className="bg-neutral-900 border border-neutral-800 rounded-xl p-5 grid grid-cols-1 md:grid-cols-3 gap-4">
+        <h3 className="md:col-span-3 text-sm font-bold text-amber-400">Buat Pesanan B2B Manual</h3>
+        <select required value={companyId} onChange={(e) => setCompanyId(e.target.value)} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs">
+          <option value="">-- Pilih Perusahaan --</option>
+          {companies.map((c) => <option key={c.id} value={c.id}>{c.company_name}</option>)}
+        </select>
+        <select required value={productId} onChange={(e) => setProductId(e.target.value)} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs">
+          <option value="">-- Pilih Produk --</option>
+          {products.map((p) => <option key={p.id} value={p.id}>{p.name} (Rp {Number(p.price).toLocaleString('id-ID')} | Stok: {p.stock})</option>)}
+        </select>
+        <input required type="number" min="1" value={qty} onChange={(e) => setQty(e.target.value)} className="p-2.5 bg-black border border-neutral-700 rounded-lg text-xs" />
+        <div className="md:col-span-3 text-xs text-amber-400 font-bold">
+          Total Otomatis: Rp {calculatedTotal.toLocaleString('id-ID')}
+        </div>
+        <button type="submit" className="md:col-span-3 py-2.5 bg-amber-500 text-black font-bold rounded-lg text-xs">Simpan Pesanan B2B</button>
+      </form>
+
+      <div className="space-y-3">
+        {orders.map((o) => (
+          <div key={o.id} className="p-4 bg-neutral-900 border border-neutral-800 rounded-xl flex flex-col md:flex-row justify-between gap-3 text-xs">
+            <div>
+              <div className="font-bold text-sm text-white">{o.crm_companies?.company_name} — {o.crm_products?.name} ({o.quantity}x)</div>
+              <div className="text-amber-400 font-bold mt-0.5">Total: Rp {Number(o.total_price).toLocaleString('id-ID')}</div>
+            </div>
+            <div className="flex gap-2 items-center flex-wrap">
+              <button onClick={() => copyOrderSummary(o)} className="px-2.5 py-1.5 bg-neutral-800 hover:bg-neutral-700 rounded">
+                Salin PO
+              </button>
+              <select value={o.order_status} onChange={(e) => updateOrderStatus(o, 'order_status', e.target.value)} className="p-1.5 bg-black border border-neutral-700 rounded">
+                {['Pending', 'Processing', 'Shipped', 'Delivered', 'Cancelled'].map((s) => <option key={s} value={s}>{s}</option>)}
+              </select>
+              <select value={o.payment_status} onChange={(e) => updateOrderStatus(o, 'payment_status', e.target.value)} className="p-1.5 bg-black border border-amber-500/40 rounded text-amber-300">
+                {['Unpaid', 'Partial', 'Paid'].map((p) => <option key={p} value={p}>{p}</option>)}
+              </select>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function StaffSettingsModule({ supabase, staffList, crmSettings, onRefresh }) {
+  const [settingsForm, setSettingsForm] = useState(crmSettings);
+
+  async function changeRole(userId, newRole) {
+    await supabase.from('crm_users').update({ role: newRole }).eq('id', userId);
+    onRefresh();
+  }
+
+  async function saveSettings(e) {
+    e.preventDefault();
+    await supabase.from('crm_settings').upsert({ id: 1, ...settingsForm });
+    alert('Pengaturan dasar CRM berhasil disimpan!');
+    onRefresh();
+  }
+
+  return (
+    <div className="space-y-6 text-xs">
+      <div className="bg-neutral-900 border border-neutral-800 rounded-xl p-5 space-y-3">
+        <h3 className="text-sm font-bold text-amber-400 uppercase">Manajemen Akun Admin & Staff</h3>
+        {staffList.map((st) => (
+          <div key={st.id} className="p-3 bg-black border border-neutral-800 rounded-lg flex justify-between items-center">
+            <div>
+              <div className="font-bold text-white">{st.full_name} <span className="text-amber-400 font-mono">({st.username})</span></div>
+              <div className="text-neutral-400">{st.email}</div>
+            </div>
+            <select value={st.role} onChange={(e) => changeRole(st.id, e.target.value)} className="p-1.5 bg-neutral-900 border border-neutral-700 rounded">
+              <option value="Admin">Admin</option>
+              <option value="Staff">Staff</option>
+            </select>
+          </div>
+        ))}
+      </div>
+
+      <form onSubmit={saveSettings} className="bg-neutral-900 border border-neutral-800 rounded-xl p-5 grid grid-cols-1 md:grid-cols-2 gap-4">
+        <h3 className="md:col-span-2 text-sm font-bold text-amber-400 uppercase">Pengaturan Dasar CRM & Informasi Perusahaan</h3>
+        <input placeholder="Nama Perusahaan" value={settingsForm.org_name || ''} onChange={(e) => setSettingsForm({ ...settingsForm, org_name: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg" />
+        <input placeholder="Email Resmi" value={settingsForm.org_email || ''} onChange={(e) => setSettingsForm({ ...settingsForm, org_email: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg" />
+        <input placeholder="Nomor Telepon" value={settingsForm.org_phone || ''} onChange={(e) => setSettingsForm({ ...settingsForm, org_phone: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg" />
+        <input placeholder="Alamat Kantor" value={settingsForm.org_address || ''} onChange={(e) => setSettingsForm({ ...settingsForm, org_address: e.target.value })} className="p-2.5 bg-black border border-neutral-700 rounded-lg" />
+        <button type="submit" className="md:col-span-2 py-2.5 bg-amber-500 text-black font-bold rounded-lg">Simpan Pengaturan</button>
+      </form>
+    </div>
+  );
+}

@@ -1,11 +1,11 @@
-<div align="center">
+# HP Deal Finder
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+Android app sederhana untuk membuka pencarian HP bekas di Facebook Marketplace.
 
-  <h1>Built with AI Studio</h2>
+## Build APK
+GitHub Actions akan membangun APK debug setiap ada push ke branch `main` atau saat workflow dijalankan manual. Buka tab Actions, pilih "Build HP Deal Finder APK", lalu unduh artifact `HP-Deal-Finder-debug`.
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+## Batasan penting
+Aplikasi ini membuka pencarian resmi Marketplace di browser. Aplikasi tidak mengakses akun, tidak mengambil/scrape listing secara otomatis, tidak memverifikasi harga pasar, dan tidak mengirim notifikasi listing. Login tetap dilakukan langsung oleh pengguna di Facebook. Jangan memasukkan kata sandi Facebook ke aplikasi.
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
-
-</div>
+APK debug cocok untuk uji coba pribadi; belum ditandatangani sebagai rilis Play Store.

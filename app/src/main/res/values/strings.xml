@@ -1,0 +1,17 @@
+<resources>
+    <string name="app_name">Magnum Store</string>
+    <string name="portal_subtitle">Magnum Online Store &amp; CRM</string>
+    <string name="tab_radar">Radar</string>
+    <string name="tab_saved">Tersimpan</string>
+    <string name="action_sync">Sync AI</string>
+    <string name="action_add">Tambah</string>
+    <string name="action_open_source">Buka Sumber</string>
+    <string name="action_save">Simpan</string>
+    <string name="action_saved">Tersimpan</string>
+    <string name="action_delete">Hapus</string>
+    <string name="search_hint">Cari gratis, hibah, review gmap, mall...</string>
+    <string name="empty_radar_title">Belum ada info promo</string>
+    <string name="empty_radar_subtitle">Atur akun Threads atau URL threads-scraper di Pengaturan lalu ketuk Sync, atau tempel/bagikan link Threads lewat + Ringkas.</string>
+    <string name="empty_saved_title">Belum ada ringkasan tersimpan</string>
+    <string name="empty_saved_subtitle">Simpan info promo penting dari tab Radar. Ringkasan tersimpan otomatis terhapus setelah 14 hari.</string>
+</resources>
